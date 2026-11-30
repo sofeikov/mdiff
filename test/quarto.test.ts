@@ -37,12 +37,12 @@ describe('parseAttrs', () => {
 
 describe('parseBibtex', () => {
   it('reads family names and years from braced, quoted and bare values', () => {
-    expect(bibliography.get('smith2020')).toEqual({ authors: ['Smith', 'Doe'], year: '2020' });
-    expect(bibliography.get('lee2019')).toEqual({ authors: ['Lee', 'Lee', 'Kim'], year: '2019' });
+    expect(bibliography.get('smith2020')).toMatchObject({ type: 'article', authors: ['Smith', 'Doe'], year: '2020', title: 'A Study of Things' });
+    expect(bibliography.get('lee2019')).toMatchObject({ authors: ['Lee', 'Lee', 'Kim'], year: '2019', title: 'Set Transformer' });
   });
-  it('removes accents, keeps a braced name whole, and takes the year of a date', () => {
-    expect(bibliography.get('muller2021')).toEqual({ authors: ['Muller'], year: '2021' });
-    expect(bibliography.get('team2018')).toEqual({ authors: ['Real Analytics Team'], year: '2018' });
+  it('converts accents, keeps a braced name whole, and takes the year of a date', () => {
+    expect(bibliography.get('muller2021')).toMatchObject({ authors: ['Müller'], year: '2021' });
+    expect(bibliography.get('team2018')).toMatchObject({ authors: ['Real Analytics Team'], year: '2018' });
   });
   it('finds the bibliography files in the front matter', () => {
     expect(bibliographyPaths(fixture('quarto-old.qmd'))).toEqual(['quarto.bib']);
@@ -113,7 +113,8 @@ describe('Quarto rendering', () => {
 
   it('renders callouts, the reference list, and the content of other divs', () => {
     expect(render('::: {.callout-warning title="Careful"}\nText.\n:::\n')).toContain('<div class="callout callout-warning"><div class="callout-title">Careful</div>\n<p>Text.</p>\n</div>');
-    expect(render('::: {#refs}\n:::\n')).toContain('class="quarto-refs"');
+    // Nothing is cited, so the list is empty.
+    expect(render('::: {#refs}\n:::\n')).toBe('<div id="refs" class="quarto-refs references csl-bib-body">\n</div>\n');
     expect(render(':::: {.panel-tabset}\n::: {.inner}\nA\n:::\n::::\n')).toBe('<div class="panel-tabset"><div class="qdiv-label">Tabs: each heading below is a tab</div>\n<div class="inner">\n<p>A</p>\n</div>\n</div>\n');
   });
 
@@ -164,8 +165,8 @@ describe('Quarto diff', () => {
   it('marks a changed citation key as one unit', () => {
     const r = diffMarkdown(qmd, 'See [@smith2020].\n', 'See [@lee2019].\n', options);
     const [row] = rows(r.html);
-    expect(row.left).toContain('<span class="x-del"><span class="cite" title="[@smith2020]">(Smith and Doe 2020)</span></span>');
-    expect(row.right).toContain('<span class="x-ins"><span class="cite" title="[@lee2019]">(Lee et al. 2019)</span></span>');
+    expect(row.left).toContain('<span class="x-del"><span class="cite" title="[@smith2020]">(<a href="#ref-smith2020">Smith and Doe 2020</a>)</span></span>');
+    expect(row.right).toContain('<span class="x-ins"><span class="cite" title="[@lee2019]">(<a href="#ref-lee2019">Lee et al. 2019</a>)</span></span>');
   });
 
   it('diffs inside a callout and keeps its box', () => {

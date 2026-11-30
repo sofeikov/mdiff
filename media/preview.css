@@ -265,7 +265,10 @@ pre.mermaid-source { display: none; }
 .cell .qinclude { margin: 0 0 12px; padding: 2px 12px 4px; border-left: 3px solid var(--border); }
 .cell .qinclude-label, .cell .qdiv-label { font-size: 11px; color: var(--muted); margin: 2px 0 6px; }
 .cell .qinclude.missing .qinclude-label { color: var(--vscode-errorForeground, #d1242f); }
-.cell .quarto-refs { margin: 0 0 12px; color: var(--muted); font-style: italic; }
+/* The reference list: each entry with a hanging indent, as Quarto shows it. */
+.cell .csl-entry { padding-left: 2em; text-indent: -2em; }
+.cell .cite a { color: inherit; text-decoration: none; }
+.cell .cite a:hover { text-decoration: underline; }
 .cell .eq { display: flex; align-items: center; gap: 12px; }
 .cell .eq > .katex-block { flex: 1; min-width: 0; }
 .cell .eqnum { color: var(--muted); }

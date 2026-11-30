@@ -6,6 +6,7 @@ import { diffMarkdown } from '../src/core/diff';
 import { diffFormula } from '../src/core/formula';
 import { createMarkdown } from '../src/core/markdown';
 import { toRowsMessage, UpdateMessage } from '../src/core/page';
+import { parseBibtex } from '../src/core/quarto';
 
 const md = createMarkdown();
 const fixture = (name: string) => readFileSync(join(__dirname, 'fixtures', name), 'utf8');
@@ -222,10 +223,10 @@ describe('parsed side cache', () => {
   it('parses a side again for another bibliography', () => {
     const q = createMarkdown({ quarto: true });
     const src = 'See [@a].\n';
-    const one = new Map([['a', { authors: ['One'], year: '2001' }]]);
-    const two = new Map([['a', { authors: ['Two'], year: '2002' }]]);
-    expect(diffMarkdown(q, src, src, { formulaParts: true, bibliography: one }).html).toContain('(One 2001)');
-    expect(diffMarkdown(q, src, src, { formulaParts: true, bibliography: two }).html).toContain('(Two 2002)');
+    const one = parseBibtex('@misc{a, author = {One, A.}, year = 2001}');
+    const two = parseBibtex('@misc{a, author = {Two, B.}, year = 2002}');
+    expect(diffMarkdown(q, src, src, { formulaParts: true, bibliography: one }).html).toContain('>One 2001</a>)');
+    expect(diffMarkdown(q, src, src, { formulaParts: true, bibliography: two }).html).toContain('>Two 2002</a>)');
   });
 
   it('returns the rows that html joins', () => {

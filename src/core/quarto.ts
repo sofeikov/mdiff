@@ -2,6 +2,7 @@ import type { MarkdownIt, RendererRule, StateBlock, StateCore, StateInline, Toke
 import yaml from 'js-yaml';
 import { OPTION_LINE, outputsKey, RunCursor, type QuartoRun, type RunCell, type RunExpr, type RunOutput } from './quartoRun';
 import { needsFrame, scriptsOnly } from './outputFrame';
+import { authorText, formatReference, referenceList, type Bibliography, type RefPiece } from './references';
 
 /**
  * Quarto syntax on top of Markdown: attributes of headings, section numbers, cross-references,
@@ -20,8 +21,8 @@ import { needsFrame, scriptsOnly } from './outputFrame';
  * them do not show as changes. In the same way, a section number is shown but not compared.
  */
 
-/** The author names and year of each entry of a bibliography, by key. */
-export type Bibliography = Map<string, { authors: string[]; year: string }>;
+export type { Bibliography } from './references';
+export { parseBibtex } from './references';
 
 /** What a cross-reference can point to. */
 interface Target {
@@ -213,75 +214,6 @@ export function bibliographyPaths(source: string): string[] {
   return [];
 }
 
-/** Reads the author names and the year of each entry of a BibTeX file. Other fields are ignored. */
-export function parseBibtex(text: string): Bibliography {
-  const bib: Bibliography = new Map();
-  const entry = /@(\w+)\s*\{\s*([^,\s]+)\s*,/g;
-  for (let m = entry.exec(text); m; m = entry.exec(text)) {
-    if (/^(comment|string|preamble)$/i.test(m[1])) continue;
-    const fields = new Map<string, string>();
-    let i = entry.lastIndex;
-    // Fields: name = {value} | "value" | bare, up to the closing brace of the entry.
-    const field = /\s*([\w-]+)\s*=\s*/y;
-    for (;;) {
-      field.lastIndex = i;
-      const f = field.exec(text);
-      if (!f) break;
-      i = field.lastIndex;
-      let value = '';
-      if (text[i] === '{') {
-        let depth = 0;
-        const start = i;
-        for (; i < text.length; i++) {
-          if (text[i] === '{') depth++;
-          else if (text[i] === '}' && --depth === 0) break;
-        }
-        value = text.slice(start + 1, i);
-        i++;
-      } else if (text[i] === '"') {
-        const end = text.indexOf('"', i + 1);
-        value = text.slice(i + 1, end < 0 ? text.length : end);
-        i = end < 0 ? text.length : end + 1;
-      } else {
-        const bare = /[^,}\s]*/y;
-        bare.lastIndex = i;
-        value = bare.exec(text)![0];
-        i = bare.lastIndex;
-      }
-      fields.set(f[1].toLowerCase(), value);
-      while (i < text.length && /\s/.test(text[i])) i++;
-      if (text[i] === ',') i++;
-      else break;
-    }
-    entry.lastIndex = i;
-    const names = fields.get('author') ?? fields.get('editor') ?? '';
-    const authors = names ? names.split(/\s+and\s+/).map(lastName).filter(Boolean) : [];
-    const year = (fields.get('year') ?? fields.get('date') ?? '').match(/\d{4}/)?.[0] ?? 'n.d.';
-    bib.set(m[2], { authors, year });
-  }
-  return bib;
-}
-
-/** The family name of a BibTeX name: `Last, First` or `First Last`. Braces and accents are removed. */
-function lastName(name: string): string {
-  const clean = name
-    .replace(/\\[`'^"~=.]\{?(\w)\}?/g, '$1')
-    .replace(/[{}]/g, '')
-    .trim();
-  if (clean.includes(',')) return clean.split(',')[0].trim();
-  // A braced name such as {Real Analytics} is one name.
-  if (/^\{[^{}]*\}$/.test(name.trim())) return clean;
-  const words = clean.split(/\s+/);
-  return words[words.length - 1];
-}
-
-function authorText(authors: string[]): string {
-  if (authors.length === 0) return '';
-  if (authors.length === 1) return authors[0];
-  if (authors.length === 2) return `${authors[0]} and ${authors[1]}`;
-  return `${authors[0]} et al.`;
-}
-
 /** The meta of a `quarto_xref` token. */
 interface XrefMeta {
   refs: { id: string; suppress: boolean }[];
@@ -294,8 +226,27 @@ interface CiteMeta {
   items: CiteItem[];
   bracket: boolean;
   text?: string;
+  /** The text in pieces, each name and year a link to its reference when the list shows it. */
+  pieces?: RefPiece[];
   missing?: boolean;
 }
+
+/**
+ * The reference list of a document, in the env, shared with the files it includes. Until the
+ * whole document is parsed, it collects the citations and the included files; then it holds the
+ * keys that the list shows and the year of each key (`2020a`), which the citations show too.
+ */
+interface RefsState {
+  cites: Token[];
+  /** Included files, parsed but not rendered yet: their citations have to have their final text first. */
+  includes: { tok: Token; arg: string; tokens: Token[]; env: Record<string, unknown> }[];
+  done?: { listed: Set<string>; years: Map<string, string> };
+}
+
+const REFS_ENV = 'quartoRefs';
+
+/** `@key` or `@*` in `nocite:`. */
+const NOCITE = /@(\*|[\p{L}\p{N}_](?:[\p{L}\p{N}_:.#$%&\-+?<>~/]*[\p{L}\p{N}_])?)/gu;
 
 interface CiteItem {
   prefix: string;
@@ -305,22 +256,39 @@ interface CiteItem {
 }
 
 /** The text of a citation, in the author-date style of Quarto's default. */
-function citeText(items: CiteItem[], bracket: boolean, bib: Bibliography | undefined): { text: string; missing: boolean } {
+function citeText(items: CiteItem[], bracket: boolean, bib: Bibliography | undefined, refs?: RefsState['done']): Pick<CiteMeta, 'text' | 'pieces' | 'missing'> {
   let missing = false;
+  const pieces: RefPiece[] = [];
+  const push = (text: string, key?: string) => {
+    if (!text) return;
+    const last = pieces[pieces.length - 1];
+    if (key && refs?.listed.has(key)) pieces.push({ text, href: `#ref-${key}` });
+    else if (last && !last.href) last.text += text;
+    else pieces.push({ text });
+  };
   const one = (it: CiteItem, inText: boolean) => {
     const e = bib?.get(it.key);
-    if (!bib) return it.key;
+    if (!bib) return push(it.key);
     if (!e) {
       missing = true;
-      return `?${it.key}`;
+      return push(`?${it.key}`);
     }
     const who = authorText(e.authors) || it.key;
-    if (it.suppress) return e.year;
-    return inText ? `${who} (${e.year})` : `${who} ${e.year}`;
+    const year = refs?.years.get(it.key) ?? e.year;
+    push(it.suppress ? year : inText ? `${who} (${year})` : `${who} ${year}`, it.key);
   };
-  if (!bracket) return { text: one(items[0], true), missing };
-  const parts = items.map((it) => [it.prefix.trim(), one(it, false)].filter(Boolean).join(' ') + it.suffix.replace(/\s+$/, ''));
-  return { text: `(${parts.join('; ')})`, missing };
+  if (!bracket) one(items[0], true);
+  else {
+    push('(');
+    items.forEach((it, i) => {
+      if (i) push('; ');
+      if (it.prefix.trim()) push(`${it.prefix.trim()} `);
+      one(it, false);
+      push(it.suffix.replace(/\s+$/, ''));
+    });
+    push(')');
+  }
+  return { text: pieces.map((p) => p.text).join(''), pieces, missing };
 }
 
 function xrefKind(key: string): string | undefined {
@@ -348,6 +316,8 @@ function eqLabelsRule(s: StateCore): void {
  */
 function blocksRule(s: StateCore): void {
   const q = state(s.env);
+  // Made now too, so that an included file shares it.
+  refsState(s.env);
   // Made now, before an include copies the env, so that the include takes values from the same cursor.
   const cursor = runCursor(s.env);
   const tokens = s.tokens;
@@ -412,7 +382,7 @@ function blocksRule(s: StateCore): void {
       tok.type = 'html_block';
       tok.tag = '';
       tok.nesting = 0;
-      tok.content = includeHtml(s, unquote(INCLUDE_ALONE.exec(inline.content.trim())![1]));
+      include(s, tok, unquote(INCLUDE_ALONE.exec(inline.content.trim())![1]));
       tokens.splice(i + 1, 2);
     } else if (tok.type === 'math_block' && tok.map) {
       const label = q.eqLabels.get(tok.map[1] - 1);
@@ -455,20 +425,33 @@ function asisCell(tok: Token | undefined): CellInfo | undefined {
 
 /**
  * An included file in its place, rendered by itself: its sections and figures are numbered apart
- * from the document's, and the whole of it is one block.
+ * from the document's, and the whole of it is one block, `tok`. The file is parsed now, and its
+ * citations count for the document's reference list; it is rendered when the whole document is
+ * parsed (`refsRule`), when its citations have their final text.
  */
-function includeHtml(s: StateCore, arg: string): string {
+function include(s: StateCore, tok: Token, arg: string): void {
   const esc = s.md.utils.escapeHtml;
   const ctx = s.env.quartoContext as QuartoContext | undefined;
   const depth = (s.env.includeDepth as number | undefined) ?? 0;
   const path = ctx?.path !== undefined ? ctx.resolveInclude?.(ctx.path, arg) : undefined;
   const text = path !== undefined && depth < 3 ? ctx?.includes?.get(path) : undefined;
   if (text === undefined) {
-    return `<div class="qinclude missing"><div class="qinclude-label">Includes <code>${esc(arg)}</code>, which can't be read</div></div>\n`;
+    tok.content = `<div class="qinclude missing"><div class="qinclude-label">Includes <code>${esc(arg)}</code>, which can't be read</div></div>\n`;
+    return;
   }
   const body = text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, '');
   const child = { ...s.env, quarto: undefined, quartoContext: { ...ctx, path }, includeDepth: depth + 1 };
-  return `<div class="qinclude"><div class="qinclude-label">Included from <code>${esc(arg)}</code></div>${s.md.render(body, child)}</div>\n`;
+  const tokens = s.md.parse(body, child);
+  // After the files it includes, which are rendered first.
+  refsState(s.env).includes.push({ tok, arg, tokens, env: child });
+}
+
+function includeHtml(md: MarkdownIt, arg: string, inner: string): string {
+  return `<div class="qinclude"><div class="qinclude-label">Included from <code>${md.utils.escapeHtml(arg)}</code></div>${inner}</div>\n`;
+}
+
+function refsState(env: Record<string, unknown>): RefsState {
+  return (env[REFS_ENV] ??= { cites: [], includes: [] } satisfies RefsState) as RefsState;
 }
 
 // Code cells -------------------------------------------------------------------------------------
@@ -733,9 +716,10 @@ function resolveRule(s: StateCore): void {
           .join('; ');
       } else if (child.type === 'quarto_cite') {
         const meta = child.meta as unknown as CiteMeta;
-        const r = citeText(meta.items, meta.bracket, bib);
-        meta.text = r.text;
-        meta.missing = r.missing;
+        const refs = s.env[REFS_ENV] as RefsState | undefined;
+        Object.assign(meta, citeText(meta.items, meta.bracket, bib, refs?.done));
+        // Set again when the reference list is known.
+        if (refs && !refs.done) refs.cites.push(child);
       } else if (child.type === 'quarto_shortcode') {
         child.meta = { html: shortcodeHtml(child.content, s.env, s.md.utils.escapeHtml) };
       } else if (child.type === 'code_inline' && cursor) {
@@ -748,6 +732,109 @@ function resolveRule(s: StateCore): void {
       }
     }
   }
+}
+
+/**
+ * Core rule, last: once the whole document is parsed, with the files it includes, makes its
+ * reference list from the BibTeX entries it cites (and `nocite:`), sets the final text of its
+ * citations (`2020a`, links to the entries), renders the included files, and puts the list where
+ * Quarto would: in the `::: {#refs}` div, or at the end under a heading. The list is tokens like
+ * those of the document, so that the diff pairs and marks its entries as paragraphs; they have no
+ * source lines.
+ */
+function refsRule(s: StateCore): void {
+  if (s.inlineMode || s.env.includeDepth) return;
+  const refs = s.env[REFS_ENV] as RefsState | undefined;
+  if (!refs || refs.done) return;
+  const bib = s.env.bibliography as Bibliography | undefined;
+  const meta = s.env.frontMatter;
+  const cited = new Set<string>();
+  for (const c of refs.cites) for (const it of (c.meta as unknown as CiteMeta).items) cited.add(it.key);
+  const nocite = metaValue(meta, 'nocite');
+  for (const m of (typeof nocite === 'string' ? nocite : Array.isArray(nocite) ? nocite.join(' ') : '').matchAll(NOCITE)) {
+    if (m[1] === '*') for (const k of bib?.keys() ?? []) cited.add(k);
+    else cited.add(m[1]);
+  }
+  const list = bib ? referenceList(bib, cited) : { keys: [], years: new Map<string, string>() };
+  const shown = formatOption(meta, 'suppress-bibliography') === true ? [] : list.keys;
+  refs.done = { listed: new Set(shown), years: list.years };
+  for (const c of refs.cites) {
+    const m = c.meta as unknown as CiteMeta;
+    Object.assign(m, citeText(m.items, m.bracket, bib, refs.done));
+  }
+  for (const inc of refs.includes) inc.tok.content = includeHtml(s.md, inc.arg, s.md.renderer.render(inc.tokens, s.md.options, inc.env));
+  refs.cites = [];
+  refs.includes = [];
+  if (bib && shown.length) placeReferences(s, bib, shown, list.years);
+}
+
+/** Puts the entries of the reference list into the `#refs` div, or at the end of the document under a heading. */
+function placeReferences(s: StateCore, bib: Bibliography, keys: string[], years: Map<string, string>): void {
+  const tokens = s.tokens;
+  const make = (type: string, tag: string, nesting: 1 | 0 | -1, level: number, block = true) => {
+    const t = new s.Token(type, tag, nesting);
+    t.level = level;
+    t.block = block;
+    return t;
+  };
+  const inline = (pieces: RefPiece[], level: number) => {
+    const tok = make('inline', '', 0, level);
+    tok.content = pieces.map((p) => p.text).join('');
+    tok.children = [];
+    for (const p of pieces) {
+      const text = make('text', '', 0, 0, false);
+      text.content = p.text;
+      if (p.em) {
+        const open = make('em_open', 'em', 1, 0, false);
+        open.markup = '*';
+        const close = make('em_close', 'em', -1, 0, false);
+        close.markup = '*';
+        tok.children.push(open, text, close);
+      } else if (p.href) {
+        const open = make('link_open', 'a', 1, 0, false);
+        open.attrs = [['href', p.href]];
+        tok.children.push(open, text, make('link_close', 'a', -1, 0, false));
+      } else {
+        tok.children.push(text);
+      }
+    }
+    return tok;
+  };
+  const entries = (level: number) =>
+    keys.flatMap((key) => {
+      const open = make('paragraph_open', 'p', 1, level);
+      open.attrs = [
+        ['id', `ref-${key}`],
+        ['class', 'csl-entry'],
+      ];
+      return [open, inline(formatReference(bib.get(key)!, years.get(key)), level + 1), make('paragraph_close', 'p', -1, level)];
+    });
+
+  const div = tokens.findIndex((t) => t.type === 'quarto_div_open' && divKind(t).kind === 'refs');
+  if (div >= 0) {
+    const level = tokens[div].level;
+    let close = tokens.findIndex((t, j) => j > div && t.type === 'quarto_div_close' && t.level === level);
+    if (close < 0) close = tokens.length;
+    tokens.splice(close, 0, ...entries(level + 1));
+    return;
+  }
+  const title = formatOption(s.env.frontMatter, 'reference-section-title');
+  const heading = make('heading_open', 'h2', 1, 0);
+  heading.markup = '##';
+  const open = make('quarto_div_open', 'div', 1, 0);
+  open.markup = ':::';
+  open.info = '#refs';
+  open.meta = { attrs: { id: 'refs', classes: [], values: {} } satisfies Attrs };
+  const close = make('quarto_div_close', 'div', -1, 0);
+  close.markup = ':::';
+  tokens.push(
+    heading,
+    inline([{ text: typeof title === 'string' && title.trim() ? title.trim() : 'References' }], 1),
+    make('heading_close', 'h2', -1, 0),
+    open,
+    ...entries(1),
+    close,
+  );
 }
 
 /** Reads one citation item: `prefix @key suffix` or `prefix -@key suffix`. */
@@ -939,7 +1026,7 @@ function divRule(s: StateBlock, startLine: number, endLine: number, silent: bool
   return true;
 }
 
-/** How a fenced div shows: a callout box, the generated reference list, or only its content. */
+/** How a fenced div shows: a callout box, the reference list (`#refs`), or only its content. */
 export function divKind(tok: Token): { kind: 'callout'; type: string; title: string } | { kind: 'refs' } | { kind: 'plain' } {
   const attrs = (tok.meta as { attrs: Attrs }).attrs;
   if (attrs.id === 'refs') return { kind: 'refs' };
@@ -978,6 +1065,8 @@ export function quartoPlugin(md: MarkdownIt): void {
   md.core.ruler.before('block', 'quarto_eq_labels', eqLabelsRule);
   md.core.ruler.after('block', 'quarto_blocks', blocksRule);
   md.core.ruler.after('inline', 'quarto_resolve', resolveRule);
+  // Last, after the rules that change the text of inline tokens: the list is made as it is shown.
+  md.core.ruler.push('quarto_refs', refsRule);
   md.block.ruler.before('fence', 'quarto_div', divRule, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
   md.inline.ruler.before('link', 'quarto_bracket', bracketRule);
   md.inline.ruler.before('link', 'quarto_at', atRule);
@@ -997,7 +1086,9 @@ export function quartoPlugin(md: MarkdownIt): void {
     if (env?.[KEY_ENV]) return `<span class="cite">${esc(tok.content)}</span>`;
     const meta = tok.meta as unknown as CiteMeta;
     const cls = meta.missing ? 'cite missing' : 'cite';
-    return `<span class="${cls}" title="${esc(tok.content)}">${esc(meta.text ?? tok.content)}</span>`;
+    // Each name and year links to its entry in the reference list.
+    const inner = meta.pieces ? meta.pieces.map((p) => (p.href ? `<a href="${esc(p.href)}">${esc(p.text)}</a>` : esc(p.text))).join('') : esc(meta.text ?? tok.content);
+    return `<span class="${cls}" title="${esc(tok.content)}">${inner}</span>`;
   };
   r.quarto_shortcode = (tokens, idx) => (tokens[idx].meta as { html?: string } | null)?.html ?? `<code class="shortcode">${esc(tokens[idx].content)}</code>`;
   // An inline expression shows what it computes, not as code in the middle of a sentence.
@@ -1022,7 +1113,8 @@ export function quartoPlugin(md: MarkdownIt): void {
     const tok = tokens[idx];
     const d = divKind(tok);
     if (d.kind === 'callout') return `<div class="callout callout-${d.type}"><div class="callout-title">${esc(d.title)}</div>\n`;
-    if (d.kind === 'refs') return '<div class="quarto-refs">References: the list that Quarto generates from the citations.';
+    // The entries are put in the div when the document is parsed (`refsRule`).
+    if (d.kind === 'refs') return '<div id="refs" class="quarto-refs references csl-bib-body">\n';
     const attrs = (tok.meta as { attrs: Attrs }).attrs;
     const cls = attrs.classes.length ? ` class="${esc(attrs.classes.join(' '))}"` : '';
     const note = divNote(attrs);
