@@ -162,6 +162,9 @@ Outside the core, `project.ts` reads what a Quarto file takes from disk: `_quart
 
 ## Changelog
 
+### 0.11.1
+- **Quarto build: every interactive figure draws.** In a document with more than one Plotly figure, only the first figure showed. The others were empty white boxes, because they use the plotly.js that the first figure loads (`include_plotlyjs=False`) or that Plotly's notebook renderer loads before them. Each figure now gets the scripts that the outputs before it load.
+
 ### 0.11.0
 - **Quarto: the reference list.** `::: {#refs}` showed a placeholder line. The References list is now made from the BibTeX file of `bibliography:` (in the front matter or `_quarto.yml`), in Pandoc's default style, Chicago author-date: authors as "Family, Given" then "Given Family", year, quoted titles of articles and chapters, italic books, journals and theses, volume (number): pages, publisher, and the DOI or URL as a link. Only the cited entries are listed, with those of `nocite:` (`@*` for all) and those cited in included files, sorted by author, year and title. The same authors and year get "2020a" and "2020b", in the list and in the citations, and each citation links to its entry. The list goes in the `#refs` div, or at the end under a "References" heading (`reference-section-title`), and `suppress-bibliography: true` hides it.
 - **Quarto diff: references are compared entry by entry.** A newly cited paper shows as an added entry, and an entry whose text changed has its changed words marked.

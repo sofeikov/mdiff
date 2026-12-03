@@ -54,6 +54,25 @@ export function frameScripts(html: string): FrameScript[] {
   return [...out.values()];
 }
 
+/**
+ * The scripts that a document's outputs load by URL, in document order. On the rendered page, a
+ * library that one output loads serves every output after it: Plotly's first figure brings
+ * plotly.js and the next ones only call it (`include_plotlyjs=False`, or the set-up output of its
+ * notebook renderer). Here each output is a frame of its own, so it is given those scripts again.
+ */
+export class PageScripts {
+  private readonly loaded = new Map<string, FrameScript>();
+
+  /** `html` after the scripts that the outputs before it load and it doesn't. Its own are kept for the outputs after it. */
+  add(html: string): string {
+    const own = frameScripts(html);
+    const before = [...this.loaded.values()].filter((s) => !own.some((o) => o.url === s.url));
+    for (const s of own) if (!this.loaded.has(s.url)) this.loaded.set(s.url, s);
+    const value = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '%22');
+    return before.map((s) => `<script src="${value(s.url)}"${s.integrity ? ` integrity="${value(s.integrity)}"` : ''}></script>`).join('') + html;
+  }
+}
+
 /** Script text that can't end the `<script>` element it is put in, or start an HTML comment there. */
 function inScript(code: string): string {
   return code.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');

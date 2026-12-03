@@ -1,7 +1,7 @@
 import type { MarkdownIt, RendererRule, StateBlock, StateCore, StateInline, Token } from 'markdown-it';
 import yaml from 'js-yaml';
 import { OPTION_LINE, outputsKey, RunCursor, type QuartoRun, type RunCell, type RunExpr, type RunOutput } from './quartoRun';
-import { needsFrame, scriptsOnly } from './outputFrame';
+import { needsFrame, scriptsOnly, type PageScripts } from './outputFrame';
 import { authorText, formatReference, referenceList, type Bibliography, type RefPiece } from './references';
 
 /**
@@ -375,7 +375,8 @@ function blocksRule(s: StateCore): void {
       const run = cursor && info.code !== 'excluded' && !info.diagram ? cursor.cell(tok.content) : undefined;
       // With a run of both versions, a cell whose outputs changed is a change, whatever its code.
       const diffKey = cursor && s.env[COMPARE_ENV] ? outputsKey(shownOutputs(info, run)) : undefined;
-      const ran = cursor && !info.diagram ? { ran: true, ...(run ? { run } : {}) } : {};
+      const shown = cursor && run && !info.noOutput ? withPageScripts(run, cursor.scripts) : run;
+      const ran = cursor && !info.diagram ? { ran: true, ...(shown ? { run: shown } : {}) } : {};
       tok.meta = { ...tok.meta, cell: { ...info, targets, ...ran } satisfies CellInfo, ...(diffKey ? { diffKey } : {}) };
     } else if (tok.type === 'paragraph_open' && inline && tokens[i + 2]?.type === 'paragraph_close' && INCLUDE_ALONE.test(inline.content.trim())) {
       // An include on its own line: the included file, rendered in its place.
@@ -550,9 +551,18 @@ export function cellInfo(lang: string, code: string, meta: unknown): Omit<CellIn
 /** The outputs of a cell's run that the rendered document shows. */
 export function shownOutputs(cell: Pick<CellInfo, 'code' | 'noOutput' | 'noWarning'>, run: RunCell | undefined): RunOutput[] {
   if (!run || cell.noOutput || cell.code === 'excluded') return [];
-  // An output of scripts alone (Plotly's set-up before its first figure) shows nothing, and each
-  // interactive output is drawn in a frame of its own, where another's scripts don't reach.
+  // An output of scripts alone (Plotly's set-up before its first figure) shows nothing. The
+  // interactive outputs after it get its scripts (see withPageScripts).
   return run.outputs.filter((o) => !(cell.noWarning && o.kind === 'stream' && o.name === 'stderr') && !(o.kind === 'html' && scriptsOnly(o.html)));
+}
+
+/**
+ * A cell's run with each interactive output given the scripts that the outputs before it load by
+ * URL. Every output is a frame of its own here, so a figure that uses the plotly.js an earlier
+ * figure loaded would otherwise draw nothing.
+ */
+function withPageScripts(run: RunCell, scripts: PageScripts): RunCell {
+  return { ...run, outputs: run.outputs.map((o) => (o.kind === 'html' && needsFrame(o.html) ? { ...o, html: scripts.add(o.html) } : o)) };
 }
 
 /** The Markdown text of an output, which a diff compares like the document's own: a table a cell writes. */

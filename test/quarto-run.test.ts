@@ -286,6 +286,32 @@ describe('interactive outputs', () => {
     expect(changed.rows.join('')).toMatch(/<div class="qout out-chg"><div class="qout-frame"[^]*<div class="qout out-chg"><div class="qout-frame"/);
   });
 
+  it('get the scripts that earlier outputs load by URL, before their own', () => {
+    const lib = 'https://cdn.plot.ly/plotly-3.0.1.min.js';
+    // As Plotly writes a figure with `include_plotlyjs=False`, or after the set-up output of its notebook renderer.
+    const bare = (id: string) => `<div><div id="${id}" class="plotly-graph-div" style="height:300px; width:100%;"></div>`
+      + `<script>if (document.getElementById("${id}")) { Plotly.newPlot("${id}", [], {}) }</script></div>`;
+    const setup = `<script type="text/javascript">window.PlotlyConfig = {MathJaxConfig: 'local'};</script>\n<script charset="utf-8" src="${lib}"></script>`;
+    const frames = (run: QuartoRun, src: string) => [...previewMarkdown(qmd, src, { formulaParts: true, runs: { b: run } }).html.matchAll(/data-frame="([^"]*)"/g)]
+      .map((m) => decodeURIComponent(m[1].replace(/&amp;/g, '&')));
+
+    const src = '```{python}\nshow(a)\n```\n\nText.\n\n```{python}\nshow(b)\nshow(c)\n```\n';
+    const run: QuartoRun = { exprs: [], cells: [
+      { code: 'show(a)', outputs: [{ kind: 'html', html: PLOTLY('fa', [1]), text: '' }] },
+      { code: 'show(b)\nshow(c)', outputs: [{ kind: 'html', html: bare('fb'), text: '' }, { kind: 'text', text: 'x' }, { kind: 'html', html: bare('fc'), text: '' }] },
+    ] };
+    const three = frames(run, src);
+    expect(three).toHaveLength(3);
+    expect(three.map((f) => frameScripts(f))).toEqual(Array(3).fill([{ url: lib, integrity: 'sha256-abc=' }]));
+    expect(three[0]).toBe(PLOTLY('fa', [1]));
+    const doc = frameDocument(three[2], new Map([[lib, 'window.Plotly = {};']]), 'n', 1);
+    expect(doc.indexOf('window.Plotly = {};')).toBeLessThan(doc.indexOf('Plotly.newPlot("fc"'));
+
+    const one = frames({ exprs: [], cells: [{ code: 'fig.show()', outputs: [{ kind: 'html', html: setup, text: '' }, { kind: 'html', html: bare('f'), text: '' }] }] }, '```{python}\nfig.show()\n```\n');
+    expect(one).toHaveLength(1);
+    expect(frameScripts(one[0])).toEqual([{ url: lib }]);
+  });
+
   it('take a downloaded script only with the hash the output expects, when it gives one', () => {
     const bytes = new TextEncoder().encode('window.x = 1;');
     const hash = (alg: string) => `${alg}-${createHash(alg).update(bytes).digest('base64')}`;
