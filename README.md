@@ -1,5 +1,7 @@
 # Markdown Rendered Diff
 
+> **Retired.** This extension is no longer maintained. Its features are in [Notebook Review](https://marketplace.visualstudio.com/items?itemName=KonstantinSofeikov.nbreview): the rendered diff of Markdown and Quarto files, the Quarto preview, the formula diff and the Quarto build.
+
 Review changes to Markdown and Quarto files as rendered text, not only as source.
 
 When you click a changed Markdown or Quarto file in the Source Control (Git) view, VS Code opens the source diff as usual. This extension opens a second tab next to it at the same time. The tab shows the old and the new version rendered side by side, with the changes marked. You do not have to run a command.
